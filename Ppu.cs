@@ -343,6 +343,7 @@ public partial class Emulator
 
     private void EvaluateNextSprite()
     {
+        if (spriteEvaluationIndex >= 64 || scanlineSpriteCount >= scanlineSprites.Length) return;
         int sprite = spriteEvaluationIndex++;
         int row = SpriteRowForScanline(oam[sprite * 4], spriteEvaluationTarget);
         if ((uint)row < spriteEvaluationHeight)
