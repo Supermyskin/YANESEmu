@@ -51,6 +51,14 @@ public partial class Emulator
         fineX = 0;
         scrollX = 0;
         scrollY = 0;
+        backgroundPatternShiftLow = 0;
+        backgroundPatternShiftHigh = 0;
+        backgroundAttributeShiftLow = 0;
+        backgroundAttributeShiftHigh = 0;
+        nextBackgroundTile = 0;
+        nextBackgroundAttribute = 0;
+        nextBackgroundPatternLow = 0;
+        nextBackgroundPatternHigh = 0;
         ppuScanline = 261;
         ppuDot = 0;
         oddFrame = false;

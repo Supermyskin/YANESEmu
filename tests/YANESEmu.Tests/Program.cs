@@ -34,6 +34,7 @@ Run("CPU reset preserves the exact reset vector and initializes state", CpuReset
 Run("emulator publishes frames without console output", EmulatorPublishesFrames);
 Run("KIL opcodes publish diagnostics", KilOpcodesPublishDiagnostics);
 RunOptionalNestest();
+RunOptionalPpuTimingRom();
 Console.WriteLine("All emulator checks passed.");
 
 static void Run(string name, Action test)
@@ -53,6 +54,54 @@ static void RunOptionalNestest()
     }
 
     Run("nestest matches the CPU reference log", () => NestestMatchesReferenceLog(romPath, logPath));
+}
+
+static void RunOptionalPpuTimingRom()
+{
+    string? romPath = Environment.GetEnvironmentVariable("YANESEMU_PPU_ROM");
+    if (string.IsNullOrWhiteSpace(romPath))
+    {
+        Console.WriteLine("SKIP PPU timing ROM (set YANESEMU_PPU_ROM; optional YANESEMU_PPU_FRAME_OUTPUT writes a BMP)");
+        return;
+    }
+
+    Emulator emulator = new();
+    True(emulator.Reset(romPath), "PPU timing ROM loads");
+    int frames = 0;
+    emulator.FrameReady += () => frames++;
+    int targetFrames = int.TryParse(Environment.GetEnvironmentVariable("YANESEMU_PPU_FRAME_COUNT"), out int requestedFrames)
+        ? Math.Clamp(requestedFrames, 1, 1000)
+        : 120;
+    long cycleLimit = 5_000_000;
+    while (frames < targetFrames && emulator.TotalCycles < cycleLimit && !emulator.CPU_Halted)
+        emulator.Step();
+
+    string? frameOutput = Environment.GetEnvironmentVariable("YANESEMU_PPU_FRAME_OUTPUT");
+    if (!string.IsNullOrWhiteSpace(frameOutput)) SaveBmp(emulator.GetFrameBuffer(), frameOutput);
+    Console.WriteLine($"PPU timing ROM ran {emulator.TotalCycles} CPU cycles and produced {frames} frames" +
+        (string.IsNullOrWhiteSpace(frameOutput) ? "." : $"; frame saved to {frameOutput}."));
+}
+
+static void SaveBmp(uint[] frame, string path)
+{
+    const int width = 256, height = 240, rowSize = width * 3;
+    int paddedRowSize = (rowSize + 3) & ~3;
+    int imageSize = paddedRowSize * height;
+    using FileStream stream = File.Create(path);
+    using BinaryWriter writer = new(stream);
+    writer.Write((byte)'B'); writer.Write((byte)'M'); writer.Write(54 + imageSize);
+    writer.Write(0); writer.Write(54); writer.Write(40); writer.Write(width); writer.Write(height);
+    writer.Write((short)1); writer.Write((short)24); writer.Write(0); writer.Write(imageSize);
+    writer.Write(2835); writer.Write(2835); writer.Write(0); writer.Write(0);
+    for (int y = height - 1; y >= 0; y--)
+    {
+        for (int x = 0; x < width; x++)
+        {
+            uint color = frame[y * width + x];
+            writer.Write((byte)color); writer.Write((byte)(color >> 8)); writer.Write((byte)(color >> 16));
+        }
+        for (int pad = rowSize; pad < paddedRowSize; pad++) writer.Write((byte)0);
+    }
 }
 
 static void NestestMatchesReferenceLog(string romPath, string logPath)

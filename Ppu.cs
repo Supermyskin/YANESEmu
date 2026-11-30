@@ -13,6 +13,14 @@ public partial class Emulator
     private byte fineX;
     private byte scrollX;
     private byte scrollY;
+    private ushort backgroundPatternShiftLow;
+    private ushort backgroundPatternShiftHigh;
+    private ushort backgroundAttributeShiftLow;
+    private ushort backgroundAttributeShiftHigh;
+    private byte nextBackgroundTile;
+    private byte nextBackgroundAttribute;
+    private byte nextBackgroundPatternLow;
+    private byte nextBackgroundPatternHigh;
     private int ppuScanline = 261;
     private int ppuDot;
     private bool oddFrame;
@@ -211,10 +219,12 @@ public partial class Emulator
                 if (ppuDot is >= 1 and <= 256)
                 {
                     int x = ppuDot - 1;
-                    RenderPixel(x, ppuScanline);
+                    RenderPipelinePixel(x, ppuScanline);
                     if (ppuScanline == 239 && x == 255) PublishFrame();
                 }
             }
+
+            ClockBackgroundPipeline();
 
             if (ppuDot >= 341)
             {
@@ -244,6 +254,132 @@ public partial class Emulator
                 RenderPixel(x, y);
         }
         PublishFrame();
+    }
+
+    private void ClockBackgroundPipeline()
+    {
+        bool renderScanline = ppuScanline < 240 || ppuScanline == 261;
+        bool renderingEnabled = (ppuMask & 0x18) != 0;
+        if (!renderScanline || !renderingEnabled) return;
+
+        if (ppuDot is >= 1 and <= 256 or >= 321 and <= 336)
+        {
+            ShiftBackgroundRegisters();
+            int fetchPhase = (ppuDot - 1) & 7;
+            switch (fetchPhase)
+            {
+                case 0:
+                    nextBackgroundTile = ReadPpuMemory((ushort)(0x2000 | (vramAddr & 0x0FFF)));
+                    break;
+                case 2:
+                {
+                    ushort attributeAddress = (ushort)(0x23C0 | (vramAddr & 0x0C00)
+                        | ((vramAddr >> 4) & 0x38) | ((vramAddr >> 2) & 0x07));
+                    byte attribute = ReadPpuMemory(attributeAddress);
+                    int shift = (int)(((vramAddr >> 4) & 4) | (vramAddr & 2));
+                    nextBackgroundAttribute = (byte)((attribute >> shift) & 3);
+                    break;
+                }
+                case 4:
+                {
+                    ushort patternAddress = (ushort)(((ppuControl & 0x10) != 0 ? 0x1000 : 0)
+                        + nextBackgroundTile * 16 + ((vramAddr >> 12) & 7));
+                    nextBackgroundPatternLow = ReadPpuMemory(patternAddress);
+                    break;
+                }
+                case 6:
+                {
+                    ushort patternAddress = (ushort)(((ppuControl & 0x10) != 0 ? 0x1000 : 0)
+                        + nextBackgroundTile * 16 + ((vramAddr >> 12) & 7) + 8);
+                    nextBackgroundPatternHigh = ReadPpuMemory(patternAddress);
+                    break;
+                }
+                case 7:
+                    LoadBackgroundRegisters();
+                    IncrementCoarseX();
+                    break;
+            }
+        }
+
+        if (ppuDot == 256) IncrementFineY();
+        if (ppuDot == 257) CopyHorizontalScroll();
+        if (ppuScanline == 261 && ppuDot is >= 280 and <= 304) CopyVerticalScroll();
+    }
+
+    private void ShiftBackgroundRegisters()
+    {
+        backgroundPatternShiftLow <<= 1;
+        backgroundPatternShiftHigh <<= 1;
+        backgroundAttributeShiftLow <<= 1;
+        backgroundAttributeShiftHigh <<= 1;
+    }
+
+    private void LoadBackgroundRegisters()
+    {
+        backgroundPatternShiftLow = (ushort)((backgroundPatternShiftLow & 0xFF00) | nextBackgroundPatternLow);
+        backgroundPatternShiftHigh = (ushort)((backgroundPatternShiftHigh & 0xFF00) | nextBackgroundPatternHigh);
+        backgroundAttributeShiftLow = (ushort)((backgroundAttributeShiftLow & 0xFF00)
+            | ((nextBackgroundAttribute & 1) != 0 ? 0x00FF : 0));
+        backgroundAttributeShiftHigh = (ushort)((backgroundAttributeShiftHigh & 0xFF00)
+            | ((nextBackgroundAttribute & 2) != 0 ? 0x00FF : 0));
+    }
+
+    private void IncrementCoarseX()
+    {
+        if ((vramAddr & 0x001F) == 31)
+        {
+            vramAddr &= 0xFFE0;
+            vramAddr ^= 0x0400;
+        }
+        else
+        {
+            vramAddr++;
+        }
+    }
+
+    private void IncrementFineY()
+    {
+        if ((vramAddr & 0x7000) != 0x7000)
+        {
+            vramAddr += 0x1000;
+            return;
+        }
+
+        vramAddr &= 0x8FFF;
+        int coarseY = (vramAddr & 0x03E0) >> 5;
+        if (coarseY == 29)
+        {
+            coarseY = 0;
+            vramAddr ^= 0x0800;
+        }
+        else if (coarseY == 31)
+        {
+            coarseY = 0;
+        }
+        else
+        {
+            coarseY++;
+        }
+        vramAddr = (ushort)((vramAddr & 0xFC1F) | (coarseY << 5));
+    }
+
+    private void CopyHorizontalScroll() =>
+        vramAddr = (ushort)((vramAddr & 0xFBE0) | (tramAddr & 0x041F));
+
+    private void CopyVerticalScroll() =>
+        vramAddr = (ushort)((vramAddr & 0x841F) | (tramAddr & 0x7BE0));
+
+    private void RenderPipelinePixel(int x, int y)
+    {
+        int bit = 0x8000 >> fineX;
+        int bgColor = (ppuMask & 0x08) != 0
+            ? ((backgroundPatternShiftLow & bit) != 0 ? 1 : 0)
+                | ((backgroundPatternShiftHigh & bit) != 0 ? 2 : 0)
+            : 0;
+        int bgPalette = ((backgroundAttributeShiftLow & bit) != 0 ? 1 : 0)
+            | ((backgroundAttributeShiftHigh & bit) != 0 ? 2 : 0);
+        if (x < 8 && (ppuMask & 0x02) == 0) bgColor = 0;
+        RenderPixelWithBackground(x, y, bgColor, bgPalette, backdropWhenDisabled: true);
     }
 
     private void RenderPixel(int x, int y)
@@ -276,8 +412,14 @@ public partial class Emulator
             }
         }
 
+        RenderPixelWithBackground(x, y, bgColor, bgPalette, backdropWhenDisabled: false);
+    }
+
+    private void RenderPixelWithBackground(int x, int y, int bgColor, int bgPalette, bool backdropWhenDisabled)
+    {
+        int frameIndex = y * 256 + x;
         backgroundPixels[frameIndex] = (byte)bgColor;
-        frameBuffer[frameIndex] = (ppuMask & 0x08) == 0
+        frameBuffer[frameIndex] = !backdropWhenDisabled && (ppuMask & 0x08) == 0
             ? 0
             : GetNesColor(ReadPpuMemory((ushort)(0x3F00 + bgPalette * 4 + bgColor)));
         if ((ppuMask & 0x10) == 0 || (x < 8 && (ppuMask & 0x04) == 0)) return;

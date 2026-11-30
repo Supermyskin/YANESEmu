@@ -12,6 +12,7 @@ public partial class Emulator
     private bool pageCrossed;
     private readonly NesApu apu = new();
     private int pendingDmaCycles;
+    private int pendingDmaPpuCycles;
     private bool cpuStepActive;
     private bool dmaTransferActive;
     private int cpuBusCycles;
@@ -77,11 +78,26 @@ public partial class Emulator
         if (addr == 0x4014)
         {
             int start = value << 8;
+            int dmaCycles = 513 + (int)((TotalCycles + cpuBusCycles) & 1);
+            bool clockPpuDuringDma = cpuStepActive;
             dmaTransferActive = true;
+            int haltCycles = dmaCycles - 512;
+            for (int i = 0; i < haltCycles; i++)
+            {
+                if (clockPpuDuringDma) ClockPpu(3);
+                Read(ProgramCounter);
+            }
             for (int i = 0; i < 256; i++)
-                WriteOamDmaByte(Read((ushort)(start + i)));
+            {
+                if (clockPpuDuringDma) ClockPpu(3);
+                byte dmaValue = Read((ushort)(start + i));
+                if (clockPpuDuringDma) ClockPpu(3);
+                dataBus = dmaValue;
+                WriteOamDmaByte(dmaValue);
+            }
             dmaTransferActive = false;
-            pendingDmaCycles += (int)(513 + (TotalCycles & 1));
+            pendingDmaCycles += dmaCycles;
+            if (clockPpuDuringDma) pendingDmaPpuCycles += dmaCycles;
         }
         else if (addr == 0x4016)
         {

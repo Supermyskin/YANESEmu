@@ -53,9 +53,10 @@ The core matches the nestest CPU reference log. Timing advances per instruction,
 - VRAM address and scroll write latches, buffered `$2007` reads, and configurable VRAM increment.
 - CHR ROM/RAM, two-screen nametable RAM with horizontal or vertical NROM mirroring, and palette RAM mirrors.
 - PPU dot advancement at three dots per CPU cycle, odd-frame dot skipping while rendering, vblank status-read suppression near vblank start, and NMI request.
-- Background and sprite pixels are rendered as visible PPU dots advance, so register and memory changes can affect later pixels in a frame.
+- Background nametable, attribute, and pattern fetches run on PPU dot phases into pixel shift registers; scroll increments and address transfers follow the rendering schedule.
+- Background and sprite pixels are emitted as visible PPU dots advance, so register and memory changes can affect later pixels in a frame.
 - 8×8 and 8×16 OAM sprites with transparency, flips, palettes, background priority, sprite-zero hit, Y-coordinate wraparound, scanline sprite selection, and the eight-sprites-per-scanline limit.
-- OAM DMA via `$4014`, including a 256-byte transfer and CPU stall time.
+- OAM DMA via `$4014`, including 256 alternating source-read/OAM-write cycles, halt/alignment cycles, and PPU advancement during the transfer.
 - 256×240 framebuffer displayed in the Avalonia desktop window.
 
 ### Controller input
@@ -71,7 +72,7 @@ The core matches the nestest CPU reference log. Timing advances per instruction,
 - Choose **Audio → Audio Settings…** to set master volume or mute. Preferences are saved in the user's application-data folder.
 - The DMC sample channel and some cycle-accurate APU details are not implemented.
 
-Mapper support beyond NROM and cycle-accurate PPU fetch/evaluation timing are not implemented. CPU memory accesses advance the PPU at each bus cycle, with three PPU dots per CPU cycle; instruction-internal cycles without an explicit bus access are still placed at the end of the instruction, so some dummy-access edge cases remain approximate. Sprite overflow includes the hardware diagonal OAM-byte scan, but secondary OAM clear/copy and overflow are evaluated at scanline granularity rather than their exact PPU dots. Games relying on exact fetch or evaluation timing may still render incorrectly.
+Mapper support beyond NROM and cycle-accurate sprite fetch/evaluation timing are not implemented. Background tile fetches and scroll updates now run at PPU dot phases. CPU bus reads and writes advance the PPU by three dots per CPU cycle. The CPU models dummy reads for indexed addressing, zero-page indexing, branches, stack operations, BRK, and hardware interrupts. `FinishStep` still catches up any remaining instruction cycles at the end of the instruction, so unmodeled bus sequences remain approximate. Sprite overflow includes the hardware diagonal OAM-byte scan, but secondary OAM clear/copy and overflow are evaluated at scanline granularity rather than their exact PPU dots. Games relying on exact sprite fetch or evaluation timing may still render incorrectly.
 
 ## Project layout
 
@@ -83,6 +84,7 @@ Mapper support beyond NROM and cycle-accurate PPU fetch/evaluation timing are no
 - `Program.cs`, `YanesEmuApp.cs`, `MainWindow.cs`: Avalonia startup, desktop window, ROM controls, and framebuffer display.
 - `TraceLogger.cs`: optional instruction trace formatting, enabled with `--trace`.
 - `FramePresenter.cs`: legacy terminal display and BMP output utilities (not used by the desktop app).
+- `PPU_TIMING_BASELINE.md`: external PPU timing ROM baseline, run instructions, and recorded results.
 - `tests/YANESEmu.Tests`: automated core checks.
 
 The emulator publishes instruction, frame, and diagnostic events. The desktop app subscribes to diagnostics and displays them in the window; the emulator core does not write directly to the console.
@@ -95,6 +97,8 @@ dotnet run --project tests/YANESEmu.Tests
 ```
 
 The test runner checks CPU operations and arithmetic flags, all official opcode dispatch and base cycle counts, indexed page-cross timing, branch timing, common undocumented-opcode behavior, zero-page wrapping, control-flow returns, reset registers and exact vectors, cancellable run-loop behavior, IRQ/NMI/BRK vectors and stack status, RAM mirroring, PPU buffered reads and palette mirrors, 8×8/8×16 sprite rendering, sprite-zero hit, normal overflow and diagonal overflow behavior, NROM and CHR RAM loading, and the core's frame and diagnostic events. To compare the complete CPU trace against nestest, download `nestest.nes` and `nestest.log` from the [NES test ROM collection](https://github.com/christopherpow/nes-test-roms/tree/master/other), set `YANESEMU_NESTEST_ROM` and `YANESEMU_NESTEST_LOG` to their paths, and run the test project. The ROM is not included. The desktop app uses Avalonia packages restored during the build.
+
+For the optional external PPU timing ROM runner and its current baseline, see [`PPU_TIMING_BASELINE.md`](PPU_TIMING_BASELINE.md). It accepts `YANESEMU_PPU_ROM` and can save the rendered frame using `YANESEMU_PPU_FRAME_OUTPUT`; the ROM remains outside the repository.
 
 ## Updating this README
 

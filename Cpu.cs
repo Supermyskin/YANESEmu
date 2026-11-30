@@ -34,41 +34,49 @@ public partial class Emulator
 
     void ReadOperands_ZeroPageXAddressed()
     {
-        addressBus = (ushort)((Read(ProgramCounter++) + X) & 0xFF);
+        byte zeroPageAddress = Read(ProgramCounter++);
+        Read(zeroPageAddress);
+        addressBus = (ushort)((zeroPageAddress + X) & 0xFF);
     }
 
     void ReadOperands_ZeroPageYAddressed()
     {
-        addressBus = (ushort)((Read(ProgramCounter++) + Y) & 0xFF);
+        byte zeroPageAddress = Read(ProgramCounter++);
+        Read(zeroPageAddress);
+        addressBus = (ushort)((zeroPageAddress + Y) & 0xFF);
     }
 
-    void ReadOperands_AbsoluteXAddressed()
+    void ReadOperands_AbsoluteXAddressed(bool alwaysReadIndexedDummy = false)
     {
         ushort baseAddr = ReadWord(ProgramCounter);
         ProgramCounter += 2;
         addressBus = (ushort)(baseAddr + X);
         indexedBaseAddress = baseAddr;
         pageCrossed = (baseAddr & 0xFF00) != (addressBus & 0xFF00);
+        if (alwaysReadIndexedDummy || pageCrossed) ReadIndexedDummy();
     }
 
-    void ReadOperands_AbsoluteYAddressed()
+    void ReadOperands_AbsoluteYAddressed(bool alwaysReadIndexedDummy = false)
     {
         ushort baseAddr = ReadWord(ProgramCounter);
         ProgramCounter += 2;
         addressBus = (ushort)(baseAddr + Y);
         indexedBaseAddress = baseAddr;
         pageCrossed = (baseAddr & 0xFF00) != (addressBus & 0xFF00);
+        if (alwaysReadIndexedDummy || pageCrossed) ReadIndexedDummy();
     }
 
     void ReadOperands_IndirectXAddressed()
     {
-        byte zp = (byte)(Read(ProgramCounter++) + X);
+        byte zeroPageAddress = Read(ProgramCounter++);
+        Read(zeroPageAddress);
+        byte zp = (byte)(zeroPageAddress + X);
         byte low = Read(zp);
         byte high = Read((ushort)((zp + 1) & 0xFF));
         addressBus = (ushort)((high << 8) | low);
     }
 
-    void ReadOperands_IndirectYAddressed()
+    void ReadOperands_IndirectYAddressed(bool alwaysReadIndexedDummy = false)
     {
         byte zp = Read(ProgramCounter++);
         byte low = Read(zp);
@@ -77,6 +85,7 @@ public partial class Emulator
         addressBus = (ushort)(baseAddr + Y);
         indexedBaseAddress = baseAddr;
         pageCrossed = (baseAddr & 0xFF00) != (addressBus & 0xFF00);
+        if (alwaysReadIndexedDummy || pageCrossed) ReadIndexedDummy();
     }
 
     private ushort indexedBaseAddress;
@@ -349,6 +358,12 @@ public partial class Emulator
         }
     }
 
+    private static bool HasImpliedSecondCycle(byte op) => op is
+        0x02 or 0x12 or 0x22 or 0x32 or 0x42 or 0x52 or 0x62 or 0x72 or 0x92 or 0xB2 or 0xD2 or 0xF2 or
+        0x08 or 0x0A or 0x18 or 0x1A or 0x28 or 0x2A or 0x38 or 0x3A or 0x40 or 0x48 or 0x4A or 0x58 or
+        0x5A or 0x60 or 0x68 or 0x6A or 0x7A or 0x78 or 0x88 or 0x8A or 0x98 or 0x9A or 0xA8 or 0xAA or
+        0xB8 or 0xBA or 0xC8 or 0xCA or 0xD8 or 0xDA or 0xE8 or 0xEA or 0xF8 or 0xFA;
+
     private int FinishStep(int cycles)
     {
         int elapsedCpuCycles = Math.Max(cycles, cpuBusCycles);
@@ -358,7 +373,9 @@ public partial class Emulator
         cpuBusCycles = 0;
         int dmaCycles = pendingDmaCycles;
         pendingDmaCycles = 0;
-        if (dmaCycles > 0) ClockPpu(dmaCycles * 3);
+        if (pendingDmaPpuCycles < dmaCycles)
+            ClockPpu((dmaCycles - pendingDmaPpuCycles) * 3);
+        pendingDmaPpuCycles = 0;
         int totalCycles = elapsedCpuCycles + dmaCycles;
         TotalCycles += totalCycles;
         apu.Clock(totalCycles);
@@ -378,6 +395,8 @@ public partial class Emulator
     private int ServiceInterrupt(ushort vector, bool isNmi)
     {
         servicingInterrupt = true;
+        Read(ProgramCounter);
+        Read(ProgramCounter);
         Push((byte)(ProgramCounter >> 8));
         Push((byte)ProgramCounter);
         byte status = (byte)((flag_Carry ? 1 : 0) | (flag_Zero ? 2 : 0) |
@@ -421,6 +440,8 @@ public partial class Emulator
         byte Temp;
 
         InstructionExecuted?.Invoke(this, pcBeforeStep, opcode);
+
+        if (HasImpliedSecondCycle(opcode)) Read(ProgramCounter);
 
         switch (opcode)
         {
@@ -501,22 +522,26 @@ public partial class Emulator
                 return FinishStep(3);
 
             case 0x68: //PLA
+                Read((ushort)(0x100 + stackPointer));
                 A = Pull();
                 SetZeroNegative(A);
                 return FinishStep(4);
 
             case 0x20: // JSR Absolute
                 Temp_Low = Read(ProgramCounter++);
-                Temp_High = Read(ProgramCounter);
+                Read((ushort)(0x100 + stackPointer));
                 Push((byte)(ProgramCounter >> 8));
                 Push((byte)(ProgramCounter & 0xFF));
+                Temp_High = Read(ProgramCounter++);
                 ProgramCounter = (ushort)((Temp_High << 8) | Temp_Low);
                 return FinishStep(6);
 
             case 0x60: //RTS
+                Read((ushort)(0x100 + stackPointer));
                 Temp_Low = Pull();
                 Temp_High = Pull();
-                ProgramCounter = (ushort)(Temp_High*256 + Temp_Low);
+                ProgramCounter = (ushort)(Temp_High * 256 + Temp_Low);
+                Read(ProgramCounter);
                 ProgramCounter++;
                 return FinishStep(6);
 
@@ -621,6 +646,7 @@ public partial class Emulator
                 return FinishStep(3);
 
             case 0x28: //PLP
+                Read((ushort)(0x100 + stackPointer));
                 Temp = Pull();
                 flag_Carry = (Temp & 1) != 0;
                 flag_Zero = (Temp & 2) != 0;
@@ -824,7 +850,7 @@ public partial class Emulator
 
 
             case 0x00: // BRK Implied
-                ProgramCounter++; // BRK advances PC by 1 extra byte padding
+                Read(ProgramCounter++); // BRK fetches and discards its padding byte.
                 Push((byte)(ProgramCounter >> 8));
                 Push((byte)(ProgramCounter & 0xFF));
 
@@ -914,7 +940,7 @@ public partial class Emulator
                 return FinishStep(2);
 
             case 0x80: case 0x82: case 0x89: case 0xC2: case 0xE2: // unofficial immediate NOP
-                ProgramCounter++;
+                Read(ProgramCounter++);
                 return FinishStep(2);
 
             case 0x04: case 0x44: case 0x64: // unofficial zero-page NOP
@@ -941,6 +967,7 @@ public partial class Emulator
 
             case 0x40: // RTI Implied
             {
+                Read((ushort)(0x100 + stackPointer));
                 byte status = Pull();
                 flag_Carry = (status & 0x01) != 0;
                 flag_Zero = (status & 0x02) != 0;
@@ -962,14 +989,12 @@ public partial class Emulator
 
             case 0xBD: // LDA Absolute,X
                 ReadOperands_AbsoluteXAddressed();
-                if (pageCrossed) ReadIndexedDummy();
                 A = Read(addressBus);
                 SetZeroNegative(A);
                 return FinishStep(4 + (pageCrossed ? 1 : 0));
 
             case 0xB9: // LDA Absolute,Y
                 ReadOperands_AbsoluteYAddressed();
-                if (pageCrossed) ReadIndexedDummy();
                 A = Read(addressBus);
                 SetZeroNegative(A);
                 return FinishStep(4 + (pageCrossed ? 1 : 0));
@@ -988,7 +1013,6 @@ public partial class Emulator
 
             case 0xB1: // LDA (Indirect),Y
                 ReadOperands_IndirectYAddressed();
-                if (pageCrossed) ReadIndexedDummy();
                 A = Read(addressBus);
                 SetZeroNegative(A);
                 return FinishStep(5 + (pageCrossed ? 1 : 0));
@@ -1079,21 +1103,18 @@ public partial class Emulator
                 return FinishStep(4);
 
             case 0x9D: // STA Absolute,X
-                ReadOperands_AbsoluteXAddressed();
-                ReadIndexedDummy();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Write(addressBus, A);
                 return FinishStep(5);
 
             case 0x99: // STA Absolute,Y
-                ReadOperands_AbsoluteYAddressed();
-                ReadIndexedDummy();
+                ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
                 Write(addressBus, A);
                 return FinishStep(5);
 
             case 0x9B: // SHS (TAS) Absolute,Y (unstable unofficial opcode)
-                ReadOperands_AbsoluteYAddressed();
+                ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
                 stackPointer = (byte)(A & X);
-                ReadIndexedDummy();
                 byte shsValue = (byte)(stackPointer & ((indexedBaseAddress >> 8) + 1));
                 if (pageCrossed)
                     addressBus = (ushort)((shsValue << 8) | (addressBus & 0x00FF));
@@ -1101,8 +1122,7 @@ public partial class Emulator
                 return FinishStep(5);
 
             case 0x9C: // SHY Absolute,X (unstable unofficial opcode)
-                ReadOperands_AbsoluteXAddressed();
-                ReadIndexedDummy();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 byte shyValue = (byte)(Y & ((indexedBaseAddress >> 8) + 1));
                 if (pageCrossed)
                     addressBus = (ushort)((shyValue << 8) | (addressBus & 0x00FF));
@@ -1110,8 +1130,7 @@ public partial class Emulator
                 return FinishStep(5);
 
             case 0x9E: // SHX Absolute,Y (unstable unofficial opcode)
-                ReadOperands_AbsoluteYAddressed();
-                ReadIndexedDummy();
+                ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
                 byte shxValue = (byte)(X & ((indexedBaseAddress >> 8) + 1));
                 if (pageCrossed)
                     addressBus = (ushort)((shxValue << 8) | (addressBus & 0x00FF));
@@ -1119,8 +1138,7 @@ public partial class Emulator
                 return FinishStep(5);
 
             case 0x9F: // SHA Absolute,Y (unstable unofficial opcode)
-                ReadOperands_AbsoluteYAddressed();
-                ReadIndexedDummy();
+                ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
                 byte shaAbsoluteYValue = (byte)(A & X & ((indexedBaseAddress >> 8) + 1));
                 if (pageCrossed)
                     addressBus = (ushort)((shaAbsoluteYValue << 8) | (addressBus & 0x00FF));
@@ -1133,8 +1151,7 @@ public partial class Emulator
                 return FinishStep(6);
 
             case 0x91: // STA (Indirect),Y
-                ReadOperands_IndirectYAddressed();
-                ReadIndexedDummy();
+                ReadOperands_IndirectYAddressed(alwaysReadIndexedDummy: true);
                 Write(addressBus, A);
                 return FinishStep(6);
 
@@ -1339,7 +1356,7 @@ public partial class Emulator
                 return FinishStep(6);
 
             case 0xFE: // INC Absolute,X
-                ReadOperands_AbsoluteXAddressed();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_INC(addressBus, Read(addressBus));
                 return FinishStep(7);
 
@@ -1349,7 +1366,7 @@ public partial class Emulator
                 return FinishStep(6);
 
             case 0xDE: // DEC Absolute,X
-                ReadOperands_AbsoluteXAddressed();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_DEC(addressBus, Read(addressBus));
                 return FinishStep(7);
 
@@ -1359,7 +1376,7 @@ public partial class Emulator
                 return FinishStep(6);
 
             case 0x1E: // ASL Absolute,X
-                ReadOperands_AbsoluteXAddressed();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_ASL(addressBus, Read(addressBus));
                 return FinishStep(7);
 
@@ -1369,7 +1386,7 @@ public partial class Emulator
                 return FinishStep(6);
 
             case 0x5E: // LSR Absolute,X
-                ReadOperands_AbsoluteXAddressed();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_LSR(addressBus, Read(addressBus));
                 return FinishStep(7);
 
@@ -1379,7 +1396,7 @@ public partial class Emulator
                 return FinishStep(6);
 
             case 0x3E: // ROL Absolute,X
-                ReadOperands_AbsoluteXAddressed();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_ROL(addressBus, Read(addressBus));
                 return FinishStep(7);
 
@@ -1389,7 +1406,7 @@ public partial class Emulator
                 return FinishStep(6);
 
             case 0x7E: // ROR Absolute,X
-                ReadOperands_AbsoluteXAddressed();
+                ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_ROR(addressBus, Read(addressBus));
                 return FinishStep(7);
 
@@ -1397,10 +1414,10 @@ public partial class Emulator
                 if (opcode is 0x03) ReadOperands_IndirectXAddressed();
                 else if (opcode is 0x07) ReadOperands_ZeroPageAddressed();
                 else if (opcode is 0x0F) ReadOperands_AbsoluteAdressed();
-                else if (opcode is 0x13) ReadOperands_IndirectYAddressed();
+                else if (opcode is 0x13) ReadOperands_IndirectYAddressed(alwaysReadIndexedDummy: true);
                 else if (opcode is 0x17) ReadOperands_ZeroPageXAddressed();
-                else if (opcode is 0x1B) ReadOperands_AbsoluteYAddressed();
-                else ReadOperands_AbsoluteXAddressed();
+                else if (opcode is 0x1B) ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
+                else ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_SLO(addressBus, Read(addressBus));
                 return FinishStep(opcode switch { 0x03 or 0x13 => 8, 0x07 or 0x0F => opcode == 0x07 ? 5 : 6, 0x17 => 6, _ => 7 });
 
@@ -1408,10 +1425,10 @@ public partial class Emulator
                 if (opcode is 0x23) ReadOperands_IndirectXAddressed();
                 else if (opcode is 0x27) ReadOperands_ZeroPageAddressed();
                 else if (opcode is 0x2F) ReadOperands_AbsoluteAdressed();
-                else if (opcode is 0x33) ReadOperands_IndirectYAddressed();
+                else if (opcode is 0x33) ReadOperands_IndirectYAddressed(alwaysReadIndexedDummy: true);
                 else if (opcode is 0x37) ReadOperands_ZeroPageXAddressed();
-                else if (opcode is 0x3B) ReadOperands_AbsoluteYAddressed();
-                else ReadOperands_AbsoluteXAddressed();
+                else if (opcode is 0x3B) ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
+                else ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_RLA(addressBus, Read(addressBus));
                 return FinishStep(opcode switch { 0x23 or 0x33 => 8, 0x27 => 5, 0x2F => 6, 0x37 => 6, _ => 7 });
 
@@ -1419,10 +1436,10 @@ public partial class Emulator
                 if (opcode is 0x43) ReadOperands_IndirectXAddressed();
                 else if (opcode is 0x47) ReadOperands_ZeroPageAddressed();
                 else if (opcode is 0x4F) ReadOperands_AbsoluteAdressed();
-                else if (opcode is 0x53) ReadOperands_IndirectYAddressed();
+                else if (opcode is 0x53) ReadOperands_IndirectYAddressed(alwaysReadIndexedDummy: true);
                 else if (opcode is 0x57) ReadOperands_ZeroPageXAddressed();
-                else if (opcode is 0x5B) ReadOperands_AbsoluteYAddressed();
-                else ReadOperands_AbsoluteXAddressed();
+                else if (opcode is 0x5B) ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
+                else ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_SRE(addressBus, Read(addressBus));
                 return FinishStep(opcode switch { 0x43 or 0x53 => 8, 0x47 => 5, 0x4F => 6, 0x57 => 6, _ => 7 });
 
@@ -1430,10 +1447,10 @@ public partial class Emulator
                 if (opcode is 0x63) ReadOperands_IndirectXAddressed();
                 else if (opcode is 0x67) ReadOperands_ZeroPageAddressed();
                 else if (opcode is 0x6F) ReadOperands_AbsoluteAdressed();
-                else if (opcode is 0x73) ReadOperands_IndirectYAddressed();
+                else if (opcode is 0x73) ReadOperands_IndirectYAddressed(alwaysReadIndexedDummy: true);
                 else if (opcode is 0x77) ReadOperands_ZeroPageXAddressed();
-                else if (opcode is 0x7B) ReadOperands_AbsoluteYAddressed();
-                else ReadOperands_AbsoluteXAddressed();
+                else if (opcode is 0x7B) ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
+                else ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_RRA(addressBus, Read(addressBus));
                 return FinishStep(opcode switch { 0x63 or 0x73 => 8, 0x67 => 5, 0x6F => 6, 0x77 => 6, _ => 7 });
 
@@ -1441,10 +1458,10 @@ public partial class Emulator
                 if (opcode is 0xC3) ReadOperands_IndirectXAddressed();
                 else if (opcode is 0xC7) ReadOperands_ZeroPageAddressed();
                 else if (opcode is 0xCF) ReadOperands_AbsoluteAdressed();
-                else if (opcode is 0xD3) ReadOperands_IndirectYAddressed();
+                else if (opcode is 0xD3) ReadOperands_IndirectYAddressed(alwaysReadIndexedDummy: true);
                 else if (opcode is 0xD7) ReadOperands_ZeroPageXAddressed();
-                else if (opcode is 0xDB) ReadOperands_AbsoluteYAddressed();
-                else ReadOperands_AbsoluteXAddressed();
+                else if (opcode is 0xDB) ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
+                else ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_DCP(addressBus, Read(addressBus));
                 return FinishStep(opcode switch { 0xC3 or 0xD3 => 8, 0xC7 => 5, 0xCF => 6, 0xD7 => 6, _ => 7 });
 
@@ -1452,10 +1469,10 @@ public partial class Emulator
                 if (opcode is 0xE3) ReadOperands_IndirectXAddressed();
                 else if (opcode is 0xE7) ReadOperands_ZeroPageAddressed();
                 else if (opcode is 0xEF) ReadOperands_AbsoluteAdressed();
-                else if (opcode is 0xF3) ReadOperands_IndirectYAddressed();
+                else if (opcode is 0xF3) ReadOperands_IndirectYAddressed(alwaysReadIndexedDummy: true);
                 else if (opcode is 0xF7) ReadOperands_ZeroPageXAddressed();
-                else if (opcode is 0xFB) ReadOperands_AbsoluteYAddressed();
-                else ReadOperands_AbsoluteXAddressed();
+                else if (opcode is 0xFB) ReadOperands_AbsoluteYAddressed(alwaysReadIndexedDummy: true);
+                else ReadOperands_AbsoluteXAddressed(alwaysReadIndexedDummy: true);
                 Op_ISC(addressBus, Read(addressBus));
                 return FinishStep(opcode switch { 0xE3 or 0xF3 => 8, 0xE7 => 5, 0xEF => 6, 0xF7 => 6, _ => 7 });
 
@@ -1496,18 +1513,22 @@ public partial class Emulator
                     if (BranchCondition(opcode))
                     {
                         ushort oldPC = ProgramCounter;
-                        ProgramCounter = (ushort)(ProgramCounter + offset);
+                        ushort targetPC = (ushort)(ProgramCounter + offset);
+                        Read(oldPC);
                         branchCycles++;
 
-                        if ((oldPC & 0xFF00) != (ProgramCounter & 0xFF00))
+                        if ((oldPC & 0xFF00) != (targetPC & 0xFF00))
                         {
+                            Read((ushort)((oldPC & 0xFF00) | (targetPC & 0x00FF)));
                             branchCycles++;
                         }
+                        ProgramCounter = targetPC;
                     }
                     return FinishStep(branchCycles);
                 }
 
             default:
+                Read(ProgramCounter);
                 Diagnostic?.Invoke($"Unsupported opcode {GetOpcodeName(opcode)} (0x{opcode:X2}) at PC: 0x{(ProgramCounter - 1):X4}");
                 CPU_Halted = true;
                 return FinishStep(2);
