@@ -632,8 +632,10 @@ static void PpuStatusReadClearsNmi()
     emulator.Write(0x2000, 0x80);
     for (int i = 0; i < 16000 && !emulator.NMIRequested; i++) emulator.Step();
     True(emulator.NMIRequested, "vblank NMI asserted before status read");
-    emulator.Read(0x2002);
-    True(!emulator.NMIRequested, "status read deasserts vblank NMI");
+    byte status = emulator.Read(0x2002);
+    True((status & 0x80) != 0, "status read returns the vblank flag");
+    True((emulator.Read(0x2002) & 0x80) == 0, "status read clears the vblank flag");
+    True(emulator.NMIRequested, "status read after the edge preserves the CPU's pending NMI");
 }
 
 static void PpuNmiIsServiced()

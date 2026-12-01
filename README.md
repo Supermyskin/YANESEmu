@@ -55,7 +55,7 @@ The core matches the nestest CPU reference log. Timing advances per instruction,
 - PPU dot advancement at three dots per CPU cycle, odd-frame dot skipping while rendering, vblank status-read suppression near vblank start, and NMI request.
 - Background nametable, attribute, and pattern fetches run on PPU dot phases into pixel shift registers; scroll increments and address transfers follow the rendering schedule.
 - Background and sprite pixels are emitted as visible PPU dots advance, so register and memory changes can affect later pixels in a frame.
-- 8×8 and 8×16 OAM sprites with transparency, flips, palettes, background priority, sprite-zero hit, Y-coordinate wraparound, scanline sprite selection, and the eight-sprites-per-scanline limit.
+- 8×8 and 8×16 OAM sprites with transparency, flips, palettes, background priority, sprite-zero hit, Y-coordinate wraparound, dot-timed secondary OAM evaluation, and the eight-sprites-per-scanline limit.
 - OAM DMA via `$4014`, including 256 alternating source-read/OAM-write cycles, halt/alignment cycles, and PPU advancement during the transfer.
 - 256×240 framebuffer displayed in the Avalonia desktop window.
 
@@ -72,7 +72,7 @@ The core matches the nestest CPU reference log. Timing advances per instruction,
 - Choose **Audio → Audio Settings…** to set master volume or mute. Preferences are saved in the user's application-data folder.
 - The DMC sample channel and some cycle-accurate APU details are not implemented.
 
-Mapper support beyond NROM and cycle-accurate sprite fetch/evaluation timing are not implemented. Background tile fetches and scroll updates now run at PPU dot phases. CPU bus reads and writes advance the PPU by three dots per CPU cycle. The CPU models dummy reads for indexed addressing, zero-page indexing, branches, stack operations, BRK, and hardware interrupts. `FinishStep` still catches up any remaining instruction cycles at the end of the instruction, so unmodeled bus sequences remain approximate. Sprite overflow includes the hardware diagonal OAM-byte scan, but secondary OAM clear/copy and overflow are evaluated at scanline granularity rather than their exact PPU dots. Games relying on exact sprite fetch or evaluation timing may still render incorrectly.
+Mapper support beyond NROM and cycle-accurate sprite pattern fetches are not implemented. Background tile fetches and scroll updates run at PPU dot phases. Secondary OAM clearing, sprite evaluation, and the diagonal overflow scan advance during their PPU dot windows, while sprite pattern data is still read during pixel generation. CPU bus reads and writes advance the PPU by three dots per CPU cycle. The CPU models dummy reads for indexed addressing, zero-page indexing, branches, stack operations, BRK, and hardware interrupts. `FinishStep` still catches up any remaining instruction cycles at the end of the instruction, so unmodeled bus sequences remain approximate. Games relying on exact sprite pattern fetch timing may still render incorrectly.
 
 ## Project layout
 

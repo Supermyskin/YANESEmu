@@ -25,6 +25,9 @@ public partial class Emulator
     private int ppuDot;
     private bool oddFrame;
     public bool NMIRequested { get; private set; }
+    private bool nmiOutput;
+    private bool nmiSampledOutput;
+    private bool suppressVblankSet;
     private bool verticalNametableMirroring;
     private bool chrRam = true;
     private readonly byte[] ppuRegisters = new byte[8];
@@ -34,12 +37,19 @@ public partial class Emulator
 
     private readonly uint[] frameBuffer = new uint[256 * 240];
     private readonly byte[] backgroundPixels = new byte[256 * 240];
+    private readonly byte[] secondaryOam = new byte[32];
+    private readonly byte[] activeSecondaryOam = new byte[32];
     private readonly int[] scanlineSprites = new int[8];
+    private readonly int[] activeScanlineSprites = new int[8];
     private int scanlineSpriteCount;
+    private int activeSpriteCount;
     private int spriteEvaluationTarget;
     private int spriteEvaluationIndex;
     private int spriteEvaluationHeight;
     private int spriteEvaluationByte;
+    private int activeSpriteHeight;
+    private int secondaryOamWriteIndex;
+    private byte primaryOamDataBus;
     private static readonly uint[] NesPalette =
     {
         0x666666,0x002A88,0x1412A7,0x3B00A4,0x5C007E,0x6E0040,0x6C0700,0x561D00,0x333500,0x0B4800,0x005200,0x004F08,0x00404D,0x000000,0x000000,0x000000,
@@ -53,11 +63,17 @@ public partial class Emulator
         switch (register)
         {
             case 0x2002:
-                if (ppuScanline == 241 && ppuDot <= 2)
-                    ppuStatus &= 0x7F;
+                if (ppuScanline == 241 && ppuDot < 2)
+                {
+                    suppressVblankSet = true;
+                }
+                if (nmiOutput && !nmiSampledOutput)
+                {
+                    NMIRequested = false;
+                }
                 byte status = (byte)((ppuStatus & 0xE0) | (openBus & 0x1F));
                 ppuStatus &= 0x7F;
-                NMIRequested = false;
+                UpdateNmiOutput();
                 writeLatch = false;
                 return status;
             case 0x2004:
@@ -82,7 +98,7 @@ public partial class Emulator
             case 0x2000:
                 ppuControl = value;
                 tramAddr = (ushort)((tramAddr & 0xF3FF) | ((value & 3) << 10));
-                NMIRequested = (ppuStatus & 0x80) != 0 && (ppuControl & 0x80) != 0;
+                UpdateNmiOutput();
                 break;
             case 0x2001:
                 ppuMask = value;
@@ -179,6 +195,18 @@ public partial class Emulator
         return index;
     }
 
+    private void UpdateNmiOutput()
+    {
+        bool output = (ppuStatus & 0x80) != 0 && (ppuControl & 0x80) != 0;
+        nmiOutput = output;
+    }
+
+    private void SampleNmiInput()
+    {
+        if (nmiOutput && !nmiSampledOutput) NMIRequested = true;
+        nmiSampledOutput = nmiOutput;
+    }
+
     private void ClockPpu(int cycles)
     {
         for (int i = 0; i < cycles; i++)
@@ -186,33 +214,30 @@ public partial class Emulator
             ppuDot++;
             if (ppuScanline == 241 && ppuDot == 2)
             {
-                ppuStatus |= 0x80;
-                NMIRequested = (ppuControl & 0x80) != 0;
-            }
-            else if (ppuScanline == 261 && ppuDot == 2)
-            {
-                ppuStatus &= 0x1F;
-                NMIRequested = false;
-            }
-
-            // Sprite evaluation prepares the next scanline. In particular, the
-            // pre-render scanline (261) prepares visible scanline 0.
-            if (ppuDot == 1)
-            {
-                int nextScanline = (ppuScanline + 1) % 262;
-                if (nextScanline < 240) BeginSpriteEvaluation(nextScanline);
-            }
-            if (ppuDot is >= 65 and <= 256 && spriteEvaluationTarget >= 0)
-            {
-                if (scanlineSpriteCount < 8)
+                if (suppressVblankSet)
                 {
-                    if ((ppuDot - 65) % 3 == 0) EvaluateNextSprite();
+                    suppressVblankSet = false;
                 }
                 else
                 {
-                    EvaluateOverflowByte();
+                    ppuStatus |= 0x80;
+                    UpdateNmiOutput();
                 }
             }
+            else if (ppuScanline == 261 && ppuDot == 3)
+            {
+                ppuStatus &= 0x1F;
+                UpdateNmiOutput();
+            }
+
+            if (ppuDot == 1)
+            {
+                ActivateEvaluatedSprites();
+                int nextScanline = (ppuScanline + 1) % 262;
+                if (nextScanline <= 240) BeginSpriteEvaluation(nextScanline);
+                else spriteEvaluationTarget = -1;
+            }
+            ClockSpriteEvaluation();
 
             if (ppuScanline < 240)
             {
@@ -424,18 +449,20 @@ public partial class Emulator
             : GetNesColor(ReadPpuMemory((ushort)(0x3F00 + bgPalette * 4 + bgColor)));
         if ((ppuMask & 0x10) == 0 || (x < 8 && (ppuMask & 0x04) == 0)) return;
 
-        int spriteHeight = (ppuControl & 0x20) != 0 ? 16 : 8;
-        for (int selected = 0; selected < scanlineSpriteCount; selected++)
+        int spriteHeight = activeSpriteHeight;
+        for (int selected = 0; selected < activeSpriteCount; selected++)
         {
-            int sprite = scanlineSprites[selected];
-            int oamIndex = sprite * 4;
-            int top = oam[oamIndex] == 0xFF ? 0 : oam[oamIndex] + 1;
+            int sprite = activeScanlineSprites[selected];
+            int secondaryIndex = selected * 4;
+            int top = activeSecondaryOam[secondaryIndex] == 0xFF
+                ? 0
+                : activeSecondaryOam[secondaryIndex] + 1;
             int row = y - top;
-            int column = x - oam[oamIndex + 3];
+            int column = x - activeSecondaryOam[secondaryIndex + 3];
             if ((uint)row >= spriteHeight || (uint)column >= 8) continue;
 
-            byte tile = oam[oamIndex + 1];
-            byte attributes = oam[oamIndex + 2];
+            byte tile = activeSecondaryOam[secondaryIndex + 1];
+            byte attributes = activeSecondaryOam[secondaryIndex + 2];
             if ((attributes & 0x80) != 0) row = spriteHeight - 1 - row;
             if ((attributes & 0x40) != 0) column = 7 - column;
             int patternBase;
@@ -471,16 +498,94 @@ public partial class Emulator
         BeginSpriteEvaluation(y);
         while (spriteEvaluationIndex < 64 && scanlineSpriteCount < 8) EvaluateNextSprite();
         while (spriteEvaluationIndex < 64) EvaluateOverflowByte();
-        spriteEvaluationTarget = -1;
+        ActivateEvaluatedSprites();
     }
 
     private void BeginSpriteEvaluation(int y)
     {
         scanlineSpriteCount = 0;
+        secondaryOamWriteIndex = 0;
         spriteEvaluationTarget = y;
         spriteEvaluationIndex = 0;
         spriteEvaluationHeight = (ppuControl & 0x20) != 0 ? 16 : 8;
         spriteEvaluationByte = 0;
+    }
+
+    private void ActivateEvaluatedSprites()
+    {
+        Array.Copy(secondaryOam, activeSecondaryOam, secondaryOam.Length);
+        Array.Copy(scanlineSprites, activeScanlineSprites, scanlineSprites.Length);
+        activeSpriteCount = scanlineSpriteCount;
+        activeSpriteHeight = spriteEvaluationHeight;
+    }
+
+    private void ClockSpriteEvaluation()
+    {
+        bool renderScanline = ppuScanline < 240 || ppuScanline == 261;
+        if (!renderScanline || spriteEvaluationTarget < 0 || ppuDot is < 1 or > 256
+            || (ppuMask & 0x18) == 0)
+            return;
+
+        if (ppuDot <= 64)
+        {
+            if ((ppuDot & 1) != 0)
+            {
+                primaryOamDataBus = 0xFF;
+            }
+            else
+            {
+                secondaryOam[(ppuDot >> 1) - 1] = 0xFF;
+            }
+            return;
+        }
+
+        if ((ppuDot & 1) != 0)
+        {
+            if (spriteEvaluationIndex < 64)
+            {
+                int address = (spriteEvaluationIndex << 2) | spriteEvaluationByte;
+                primaryOamDataBus = oam[address & 0xFF];
+            }
+            return;
+        }
+
+        if (spriteEvaluationIndex >= 64) return;
+
+        if (secondaryOamWriteIndex >= secondaryOam.Length)
+        {
+            int row = SpriteRowForScanline(primaryOamDataBus, spriteEvaluationTarget);
+            if ((uint)row < spriteEvaluationHeight)
+            {
+                ppuStatus |= 0x20;
+                spriteEvaluationByte = (spriteEvaluationByte + 1) & 3;
+            }
+            spriteEvaluationIndex++;
+            return;
+        }
+
+        if (spriteEvaluationByte == 0)
+        {
+            int row = SpriteRowForScanline(primaryOamDataBus, spriteEvaluationTarget);
+            if ((uint)row < spriteEvaluationHeight)
+            {
+                scanlineSprites[scanlineSpriteCount++] = spriteEvaluationIndex;
+                secondaryOam[secondaryOamWriteIndex++] = primaryOamDataBus;
+                spriteEvaluationByte = 1;
+            }
+            else
+            {
+                spriteEvaluationIndex++;
+            }
+            return;
+        }
+
+        secondaryOam[secondaryOamWriteIndex++] = primaryOamDataBus;
+        spriteEvaluationByte++;
+        if (spriteEvaluationByte == 4)
+        {
+            spriteEvaluationByte = 0;
+            spriteEvaluationIndex++;
+        }
     }
 
     private void EvaluateNextSprite()
@@ -491,6 +596,8 @@ public partial class Emulator
         if ((uint)row < spriteEvaluationHeight)
         {
             scanlineSprites[scanlineSpriteCount++] = sprite;
+            for (int i = 0; i < 4; i++)
+                secondaryOam[secondaryOamWriteIndex++] = oam[sprite * 4 + i];
         }
     }
 

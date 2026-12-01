@@ -409,7 +409,10 @@ public partial class Emulator
         if (!isNmi && NMIRequested) { vector = 0xFFFA; isNmi = true; vectorLow = Read(vector); }
         byte vectorHigh = Read((ushort)(vector + 1));
         ProgramCounter = (ushort)((vectorHigh << 8) | vectorLow);
-        if (isNmi) NMIRequested = false;
+        if (isNmi)
+        {
+            NMIRequested = false;
+        }
         int cycles = FinishStep(7);
         servicingInterrupt = false;
         irqPollPending = false;
@@ -877,7 +880,10 @@ public partial class Emulator
                     brkLow = Read(brkVector);
                 }
                 byte brkHigh = Read((ushort)(brkVector + 1));
-                if (brkVector == 0xFFFA) NMIRequested = false;
+                if (brkVector == 0xFFFA)
+                {
+                    NMIRequested = false;
+                }
                 ProgramCounter = (ushort)((brkHigh << 8) | brkLow);
                 return FinishStep(7);
 
