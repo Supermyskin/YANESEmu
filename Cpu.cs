@@ -368,13 +368,19 @@ public partial class Emulator
     {
         int elapsedCpuCycles = Math.Max(cycles, cpuBusCycles);
         if (cpuStepActive && elapsedCpuCycles > cpuBusCycles)
+        {
             ClockPpu((elapsedCpuCycles - cpuBusCycles) * 3);
+            SampleNmiInput();
+        }
         cpuStepActive = false;
         cpuBusCycles = 0;
         int dmaCycles = pendingDmaCycles;
         pendingDmaCycles = 0;
         if (pendingDmaPpuCycles < dmaCycles)
+        {
             ClockPpu((dmaCycles - pendingDmaPpuCycles) * 3);
+            SampleNmiInput();
+        }
         pendingDmaPpuCycles = 0;
         int totalCycles = elapsedCpuCycles + dmaCycles;
         TotalCycles += totalCycles;

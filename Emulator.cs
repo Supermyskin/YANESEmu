@@ -61,6 +61,7 @@ public partial class Emulator
             value = dataBus;
 
         if (addr != 0x4015) dataBus = value;
+        SampleNmiInput();
         return value;
     }
 
@@ -115,6 +116,7 @@ public partial class Emulator
         {
             WritePpuRegister((ushort)(0x2000 | (addr & 7)), value);
         }
+        SampleNmiInput();
     }
 
     private void TickCpuBus()
