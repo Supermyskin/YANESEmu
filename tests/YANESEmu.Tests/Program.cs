@@ -537,6 +537,8 @@ static void PpuPaletteEntriesMirror()
 static void PpuRendersSprites()
 {
     Emulator emulator = new();
+    SetPpuAddress(emulator, 0x3F00);
+    emulator.Write(0x2007, 0x21); // backdrop remains visible with BG rendering disabled
     SetPpuAddress(emulator, 0x0010);
     emulator.Write(0x2007, 0xFF); // tile 1, first row, low bit plane
     SetPpuAddress(emulator, 0x3F11);
@@ -551,7 +553,7 @@ static void PpuRendersSprites()
 
     uint[] frame = emulator.GetFrameBuffer();
     Equal(0x002A88u, frame[1 * 256 + 10], "opaque sprite pixel");
-    Equal(0u, frame[1 * 256 + 9], "transparent pixel remains backdrop");
+    Equal(0x64B0FFu, frame[1 * 256 + 9], "transparent pixel reveals universal backdrop");
 }
 
 static void PpuRendersTallSpritesAndOverflow()
