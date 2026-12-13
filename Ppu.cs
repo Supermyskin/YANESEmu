@@ -447,7 +447,9 @@ public partial class Emulator
         // A disabled background still leaves the universal backdrop color visible.
         // Sprite color-0 pixels are transparent, so they must reveal this backdrop
         // rather than the host framebuffer's opaque black.
-        frameBuffer[frameIndex] = !backdropWhenDisabled && (ppuMask & 0x08) == 0
+        bool useUniversalBackdrop = bgColor == 0
+            || (!backdropWhenDisabled && (ppuMask & 0x08) == 0);
+        frameBuffer[frameIndex] = useUniversalBackdrop
             ? GetNesColor(ReadPpuMemory(0x3F00))
             : GetNesColor(ReadPpuMemory((ushort)(0x3F00 + bgPalette * 4 + bgColor)));
         if ((ppuMask & 0x10) == 0 || (x < 8 && (ppuMask & 0x04) == 0)) return;
