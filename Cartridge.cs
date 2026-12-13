@@ -42,11 +42,19 @@ public partial class Emulator
         Array.Clear(ppuRegisters, 0, ppuRegisters.Length);
         Array.Clear(nametableRam, 0, nametableRam.Length);
         Array.Clear(paletteRam, 0, paletteRam.Length);
-        Array.Clear(oam, 0, oam.Length);
+        Array.Fill(oam, (byte)0xF8);
         Array.Fill(secondaryOam, (byte)0xFF);
         Array.Fill(activeSecondaryOam, (byte)0xFF);
         Array.Clear(scanlineSprites, 0, scanlineSprites.Length);
         Array.Clear(activeScanlineSprites, 0, activeScanlineSprites.Length);
+        Array.Clear(activeSpriteCandidatesByX);
+        Array.Clear(activeSpritePatternLow, 0, activeSpritePatternLow.Length);
+        Array.Clear(activeSpritePatternHigh, 0, activeSpritePatternHigh.Length);
+        lock (frameBufferLock)
+        {
+            Array.Clear(frameBuffer, 0, frameBuffer.Length);
+            Array.Clear(publishedFrameBuffer, 0, publishedFrameBuffer.Length);
+        }
         scanlineSpriteCount = 0;
         activeSpriteCount = 0;
         spriteEvaluationTarget = -1;

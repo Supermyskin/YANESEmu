@@ -36,13 +36,17 @@ public partial class Emulator
     private readonly byte[] paletteRam = new byte[0x20];
     private readonly byte[] oam = new byte[0x100];
 
-    private readonly uint[] frameBuffer = new uint[256 * 240];
+    private uint[] frameBuffer = new uint[256 * 240];
+    private uint[] publishedFrameBuffer = new uint[256 * 240];
+    private readonly object frameBufferLock = new();
     private readonly byte[] backgroundPixels = new byte[256 * 240];
     private readonly byte[] secondaryOam = new byte[32];
     private readonly byte[] activeSecondaryOam = new byte[32];
     private readonly int[] scanlineSprites = new int[8];
     private readonly int[] activeScanlineSprites = new int[8];
     private readonly byte[] activeSpriteCandidatesByX = new byte[256];
+    private readonly byte[] activeSpritePatternLow = new byte[8];
+    private readonly byte[] activeSpritePatternHigh = new byte[8];
     private int scanlineSpriteCount;
     private int activeSpriteCount;
     private int spriteEvaluationTarget;
@@ -234,7 +238,7 @@ public partial class Emulator
 
             if (ppuDot == 1)
             {
-                ActivateEvaluatedSprites();
+                ActivateEvaluatedSprites(ppuScanline);
                 int nextScanline = (ppuScanline + 1) % 262;
                 if (nextScanline <= 240) BeginSpriteEvaluation(nextScanline);
                 else spriteEvaluationTarget = -1;
@@ -456,7 +460,6 @@ public partial class Emulator
             : GetNesColor(ReadPpuMemory((ushort)(0x3F00 + bgPalette * 4 + bgColor)));
         if ((ppuMask & 0x10) == 0 || (x < 8 && (ppuMask & 0x04) == 0)) return;
 
-        int spriteHeight = activeSpriteHeight;
         int candidates = activeSpriteCandidatesByX[x];
         while (candidates != 0)
         {
@@ -464,33 +467,12 @@ public partial class Emulator
             candidates &= candidates - 1;
             int sprite = activeScanlineSprites[selected];
             int secondaryIndex = selected * 4;
-            int top = activeSecondaryOam[secondaryIndex] == 0xFF
-                ? 0
-                : activeSecondaryOam[secondaryIndex] + 1;
-            int row = y - top;
             int column = x - activeSecondaryOam[secondaryIndex + 3];
-            if ((uint)row >= spriteHeight) continue;
-
-            byte tile = activeSecondaryOam[secondaryIndex + 1];
             byte attributes = activeSecondaryOam[secondaryIndex + 2];
-            if ((attributes & 0x80) != 0) row = spriteHeight - 1 - row;
             if ((attributes & 0x40) != 0) column = 7 - column;
-            int patternBase;
-            int tileNumber;
-            if (spriteHeight == 16)
-            {
-                patternBase = (tile & 1) * 0x1000;
-                tileNumber = (tile & 0xFE) + (row >= 8 ? 1 : 0);
-            }
-            else
-            {
-                patternBase = (ppuControl & 0x08) != 0 ? 0x1000 : 0;
-                tileNumber = tile;
-            }
-            int pattern = patternBase + tileNumber * 16 + (row & 7);
             int bit = 7 - column;
-            int color = ((ReadPpuMemory((ushort)pattern) >> bit) & 1)
-                | (((ReadPpuMemory((ushort)(pattern + 8)) >> bit) & 1) << 1);
+            int color = ((activeSpritePatternLow[selected] >> bit) & 1)
+                | (((activeSpritePatternHigh[selected] >> bit) & 1) << 1);
             if (color == 0) continue;
 
             if (sprite == 0 && bgColor != 0 && (x >= 8 || (ppuMask & 0x02) != 0)
@@ -508,7 +490,7 @@ public partial class Emulator
         BeginSpriteEvaluation(y);
         while (spriteEvaluationIndex < 64 && scanlineSpriteCount < 8) EvaluateNextSprite();
         while (spriteEvaluationIndex < 64) EvaluateOverflowByte();
-        ActivateEvaluatedSprites();
+        ActivateEvaluatedSprites(y);
     }
 
     private void BeginSpriteEvaluation(int y)
@@ -521,7 +503,7 @@ public partial class Emulator
         spriteEvaluationByte = 0;
     }
 
-    private void ActivateEvaluatedSprites()
+    private void ActivateEvaluatedSprites(int scanline)
     {
         Array.Copy(secondaryOam, activeSecondaryOam, secondaryOam.Length);
         Array.Copy(scanlineSprites, activeScanlineSprites, scanlineSprites.Length);
@@ -537,6 +519,30 @@ public partial class Emulator
             byte candidateBit = (byte)(1 << selected);
             for (int x = left; x < right; x++)
                 activeSpriteCandidatesByX[x] |= candidateBit;
+
+            byte attributes = activeSecondaryOam[secondaryIndex + 2];
+            int top = activeSecondaryOam[secondaryIndex] == 0xFF
+                ? 0
+                : activeSecondaryOam[secondaryIndex] + 1;
+            int row = scanline - top;
+            if ((attributes & 0x80) != 0) row = activeSpriteHeight - 1 - row;
+
+            byte tile = activeSecondaryOam[secondaryIndex + 1];
+            int patternBase;
+            int tileNumber;
+            if (activeSpriteHeight == 16)
+            {
+                patternBase = (tile & 1) * 0x1000;
+                tileNumber = (tile & 0xFE) + (row >= 8 ? 1 : 0);
+            }
+            else
+            {
+                patternBase = (ppuControl & 0x08) != 0 ? 0x1000 : 0;
+                tileNumber = tile;
+            }
+            int pattern = patternBase + tileNumber * 16 + (row & 7);
+            activeSpritePatternLow[selected] = ReadPpuMemory((ushort)pattern);
+            activeSpritePatternHigh[selected] = ReadPpuMemory((ushort)(pattern + 8));
         }
     }
 
@@ -643,9 +649,18 @@ public partial class Emulator
         return NesPalette[index & 0x3F];
     }
 
-    private uint[] CopyFrameBuffer() => (uint[])frameBuffer.Clone();
+    private uint[] CopyFrameBuffer()
+    {
+        lock (frameBufferLock)
+            return (uint[])publishedFrameBuffer.Clone();
+    }
 
-    private void PublishFrame() => FrameReady?.Invoke();
+    private void PublishFrame()
+    {
+        lock (frameBufferLock)
+            (frameBuffer, publishedFrameBuffer) = (publishedFrameBuffer, frameBuffer);
+        FrameReady?.Invoke();
+    }
 
     public void EmulatePPU() => RenderBackground();
 }
