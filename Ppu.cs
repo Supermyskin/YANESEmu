@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 
 public partial class Emulator
 {
@@ -41,6 +42,7 @@ public partial class Emulator
     private readonly byte[] activeSecondaryOam = new byte[32];
     private readonly int[] scanlineSprites = new int[8];
     private readonly int[] activeScanlineSprites = new int[8];
+    private readonly byte[] activeSpriteCandidatesByX = new byte[256];
     private int scanlineSpriteCount;
     private int activeSpriteCount;
     private int spriteEvaluationTarget;
@@ -455,8 +457,11 @@ public partial class Emulator
         if ((ppuMask & 0x10) == 0 || (x < 8 && (ppuMask & 0x04) == 0)) return;
 
         int spriteHeight = activeSpriteHeight;
-        for (int selected = 0; selected < activeSpriteCount; selected++)
+        int candidates = activeSpriteCandidatesByX[x];
+        while (candidates != 0)
         {
+            int selected = BitOperations.TrailingZeroCount((uint)candidates);
+            candidates &= candidates - 1;
             int sprite = activeScanlineSprites[selected];
             int secondaryIndex = selected * 4;
             int top = activeSecondaryOam[secondaryIndex] == 0xFF
@@ -464,7 +469,7 @@ public partial class Emulator
                 : activeSecondaryOam[secondaryIndex] + 1;
             int row = y - top;
             int column = x - activeSecondaryOam[secondaryIndex + 3];
-            if ((uint)row >= spriteHeight || (uint)column >= 8) continue;
+            if ((uint)row >= spriteHeight) continue;
 
             byte tile = activeSecondaryOam[secondaryIndex + 1];
             byte attributes = activeSecondaryOam[secondaryIndex + 2];
@@ -522,6 +527,17 @@ public partial class Emulator
         Array.Copy(scanlineSprites, activeScanlineSprites, scanlineSprites.Length);
         activeSpriteCount = scanlineSpriteCount;
         activeSpriteHeight = spriteEvaluationHeight;
+
+        Array.Clear(activeSpriteCandidatesByX);
+        for (int selected = 0; selected < activeSpriteCount; selected++)
+        {
+            int secondaryIndex = selected * 4;
+            int left = activeSecondaryOam[secondaryIndex + 3];
+            int right = Math.Min(left + 8, activeSpriteCandidatesByX.Length);
+            byte candidateBit = (byte)(1 << selected);
+            for (int x = left; x < right; x++)
+                activeSpriteCandidatesByX[x] |= candidateBit;
+        }
     }
 
     private void ClockSpriteEvaluation()
