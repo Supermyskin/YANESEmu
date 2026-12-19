@@ -11,6 +11,7 @@ public partial class Emulator
     private byte ppuStatus;
     private byte oamAddress;
     private byte ppuReadBuffer;
+    private byte ppuIoBus;
     private byte fineX;
     private byte scrollX;
     private byte scrollY;
@@ -64,8 +65,9 @@ public partial class Emulator
         0xFFFEFF,0xC0DFFF,0xD3D2FF,0xE8C8FF,0xFBC2FF,0xFEC4EA,0xFECCC5,0xF7D8A5,0xE4E594,0xCFEE96,0xBDF4AB,0xB3F3CC,0xB5EBF2,0xB8B8B8,0x000000,0x000000
     };
 
-    private byte ReadPpuRegister(ushort register, byte openBus)
+    private byte ReadPpuRegister(ushort register)
     {
+        byte result;
         switch (register)
         {
             case 0x2002:
@@ -77,27 +79,35 @@ public partial class Emulator
                 {
                     NMIRequested = false;
                 }
-                byte status = (byte)((ppuStatus & 0xE0) | (openBus & 0x1F));
+                result = (byte)((ppuStatus & 0xE0) | (ppuIoBus & 0x1F));
                 ppuStatus &= 0x7F;
                 UpdateNmiOutput();
                 writeLatch = false;
-                return status;
+                break;
             case 0x2004:
-                return oam[oamAddress];
+                result = oam[oamAddress];
+                break;
             case 0x2007:
                 ushort address = (ushort)(vramAddr & 0x3FFF);
                 byte value = ReadPpuMemory(address);
-                byte result = address >= 0x3F00 ? value : ppuReadBuffer;
+                result = address >= 0x3F00
+                    ? (byte)((ppuIoBus & 0xC0) | (value & 0x3F))
+                    : ppuReadBuffer;
                 ppuReadBuffer = ReadPpuMemory((ushort)((address - (address >= 0x3F00 ? 0x1000 : 0)) & 0x3FFF));
                 IncrementVramAddress();
-                return result;
+                break;
             default:
-                return openBus;
+                result = ppuIoBus;
+                break;
         }
+
+        ppuIoBus = result;
+        return result;
     }
 
     private void WritePpuRegister(ushort register, byte value)
     {
+        ppuIoBus = value;
         ppuRegisters[register & 7] = value;
         switch (register)
         {

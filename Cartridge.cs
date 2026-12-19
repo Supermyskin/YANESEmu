@@ -69,6 +69,7 @@ public partial class Emulator
         ppuStatus = 0;
         oamAddress = 0;
         ppuReadBuffer = 0;
+        ppuIoBus = 0;
         fineX = 0;
         scrollX = 0;
         scrollY = 0;
@@ -134,6 +135,7 @@ public partial class Emulator
         flag_Negative = false;
 
         Array.Clear(RAM, 0, RAM.Length);
+        dataBus = 0;
         ResetControllers();
         apu.Reset();
 

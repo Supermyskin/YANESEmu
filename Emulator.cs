@@ -55,7 +55,7 @@ public partial class Emulator
         }
         else if (addr is >= 0x2000 and < 0x4000)
         {
-            value = ReadPpuRegister((ushort)(0x2000 | (addr & 7)), dataBus);
+            value = ReadPpuRegister((ushort)(0x2000 | (addr & 7)));
         }
         else
             value = dataBus;
